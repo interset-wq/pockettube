@@ -62,7 +62,7 @@ def classify_format(fmt: dict) -> str | None:
     Returns:
         ``"video"``: a single file that already contains video and audio
         ``"audio"``: an audio-only file
-        ``"merge"``: separate video or audio stream that needs ffmpeg to merge
+        ``"video_only"``: a video stream that needs a separate audio stream merged in-app
         ``None``: not a downloadable media format (storyboard, images, ...)
     """
     ext = str(fmt.get("ext") or "").lower()
@@ -85,7 +85,7 @@ def classify_format(fmt: dict) -> str | None:
     if "audio only" in resolution:
         return "audio" if acodec != "none" else None
     if acodec == "none":
-        return "merge"
+        return "video_only"
     if vcodec is None and acodec is None:
         # Some extractors (AcFun HLS, direct media links) do not report codecs.
         if fmt.get("width") or fmt.get("height") or "x" in resolution:
@@ -118,6 +118,7 @@ def _int(value: object) -> int | None:
 
 
 def _format_entry(fmt: dict, kind: str, duration: float | None = None) -> dict:
+    requires_merge = kind == "video_only"
     width = _int(fmt.get("width"))
     height = _int(fmt.get("height"))
     fps = _number(fmt.get("fps"))
@@ -135,7 +136,7 @@ def _format_entry(fmt: dict, kind: str, duration: float | None = None) -> dict:
     alabel = codec_label(fmt.get("acodec"))
     note = str(fmt.get("format_note") or "").strip()
 
-    if kind == "video":
+    if kind in ("video", "video_only"):
         resolution = str(fmt.get("resolution") or "")
         if height:
             label = f"{height}p"
@@ -171,13 +172,16 @@ def _format_entry(fmt: dict, kind: str, duration: float | None = None) -> dict:
     size_label = human_size(size)
     if size_label:
         details.append(("" if exact_size is not None else "~") + size_label)
+    if requires_merge:
+        details.append("merges audio")
     if len(details) == 1 and ext and details[0] == ext.upper():
         # Direct media links carry no codec or bitrate metadata.
         details = ["Direct audio file" if kind == "audio" else "Direct media file"]
 
     return {
         "format_id": str(fmt.get("format_id")),
-        "kind": kind,
+        "kind": "video" if requires_merge else kind,
+        "requires_merge": requires_merge,
         "ext": ext,
         "width": width,
         "height": height,
@@ -259,11 +263,10 @@ def summarize_info(info: dict) -> dict:
         kind = classify_format(fmt)
         if kind is None:
             continue
-        if kind == "merge":
+        if kind == "video_only":
             merge_only += 1
-            continue
         entry = _format_entry(fmt, kind, duration=duration)
-        bucket = videos if kind == "video" else audios
+        bucket = audios if kind == "audio" else videos
         key = _dedupe_key(entry)
         existing = bucket.get(key)
         if existing is None or _quality_key(entry) > _quality_key(existing):
@@ -291,7 +294,10 @@ def summarize_info(info: dict) -> dict:
     audio_list = audio_list[:MAX_AUDIO_FORMATS]
 
     best_format_id = None
-    if video_list:
+    combined_videos = [item for item in video_list if not item["requires_merge"]]
+    if combined_videos:
+        best_format_id = combined_videos[0]["format_id"]
+    elif video_list:
         best_format_id = video_list[0]["format_id"]
     elif audio_list:
         best_format_id = audio_list[0]["format_id"]
@@ -320,7 +326,7 @@ def downloadable_format_ids(info: dict) -> set[str]:
     for fmt in info.get("formats") or []:
         if not isinstance(fmt, dict) or not fmt.get("format_id"):
             continue
-        if classify_format(fmt) in {"video", "audio"}:
+        if classify_format(fmt) in {"video", "video_only", "audio"}:
             ids.add(str(fmt["format_id"]))
     return ids
 

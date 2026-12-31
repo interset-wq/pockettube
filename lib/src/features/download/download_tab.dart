@@ -3,13 +3,10 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'api.dart';
-import 'format.dart';
-import 'palette.dart';
-
-const MethodChannel _channel = MethodChannel(
-  'dev.intersetwq.pockettube/native',
-);
+import '../../core/api.dart';
+import '../../core/format.dart';
+import '../../core/native_channel.dart';
+import '../../core/palette.dart';
 
 class DownloadTab extends StatefulWidget {
   const DownloadTab({
@@ -34,15 +31,67 @@ class _DownloadTabState extends State<DownloadTab>
   String? _error;
   bool _analyzing = false;
   String? _startingFormatId;
+  Set<String>? _supportedMergeMimes;
 
   @override
   bool get wantKeepAlive => true;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadMergeCapabilities();
+  }
 
   @override
   void dispose() {
     _urlController.dispose();
     _focusNode.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadMergeCapabilities() async {
+    try {
+      final result = await nativeChannel.invokeMapMethod<String, dynamic>(
+        'mergeCapabilities',
+      );
+      final raw = result?['supportedVideoMimes'];
+      if (!mounted || raw is! List) return;
+      setState(() {
+        _supportedMergeMimes = raw.map((item) => item.toString()).toSet();
+      });
+    } on MissingPluginException {
+      // Non-Android or host tests: show every format and let the native error surface.
+    } catch (_) {
+      // Capability probing is best-effort; keep the full list on failure.
+    }
+  }
+
+  String? _videoMimeForCodec(String codec) {
+    final value = codec.toLowerCase();
+    if (value.startsWith('avc') || value.startsWith('h264')) {
+      return 'video/avc';
+    }
+    if (value.startsWith('hev') ||
+        value.startsWith('hvc') ||
+        value.startsWith('h265')) {
+      return 'video/hevc';
+    }
+    if (value.startsWith('av01') || value.startsWith('av1')) {
+      return 'video/av01';
+    }
+    if (value.startsWith('vp09') || value.startsWith('vp9')) {
+      return 'video/vp9';
+    }
+    return null;
+  }
+
+  bool _isMergeSupported(MediaFormat format) {
+    if (!format.requiresMerge) return true;
+    final supported = _supportedMergeMimes;
+    if (supported == null) return true;
+    final mime = _videoMimeForCodec(format.vcodec);
+    if (mime == null) return true;
+    return supported.contains(mime);
   }
 
   bool _looksLikeUrl(String value) {
@@ -63,7 +112,7 @@ class _DownloadTabState extends State<DownloadTab>
     String raw = '';
     try {
       // Read through the generated DroidpyClipboard platform extra.
-      raw = await _channel.invokeMethod<String>('readClipboard') ?? '';
+      raw = await nativeChannel.invokeMethod<String>('readClipboard') ?? '';
     } on MissingPluginException {
       final data = await Clipboard.getData(Clipboard.kTextPlain);
       raw = data?.text ?? '';
@@ -213,7 +262,10 @@ class _DownloadTabState extends State<DownloadTab>
   }
 
   Widget _buildInfo(MediaInfo info) {
-    final videos = info.videoFormats;
+    final allVideos = info.videoFormats;
+    final videos = allVideos.where(_isMergeSupported).toList(growable: false);
+    final hiddenUnsupported = allVideos.length - videos.length;
+    final mergeCount = videos.where((item) => item.requiresMerge).length;
     final audios = info.audioFormats;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -297,9 +349,12 @@ class _DownloadTabState extends State<DownloadTab>
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    '${info.mergeOnlyFormats} format${info.mergeOnlyFormats == 1 ? '' : 's'} need ffmpeg to merge '
-                    'separate video and audio streams, so ${info.mergeOnlyFormats == 1 ? 'it is' : 'they are'} '
-                    'hidden in this build.',
+                    '${mergeCount > 0 ? mergeCount : info.mergeOnlyFormats} video format'
+                    '${(mergeCount > 0 ? mergeCount : info.mergeOnlyFormats) == 1 ? '' : 's'} use '
+                    'separate video and audio streams. PocketTube downloads both and merges them into MP4 '
+                    'on this device.'
+                    '${hiddenUnsupported > 0 ? ' $hiddenUnsupported unsupported codec format'
+                              '${hiddenUnsupported == 1 ? '' : 's'} hidden on this device.' : ''}',
                     style: const TextStyle(
                       color: Color(0xFFFFD9A0),
                       fontSize: 12.5,
@@ -319,10 +374,8 @@ class _DownloadTabState extends State<DownloadTab>
         ),
         const SizedBox(height: 10),
         if (videos.isEmpty)
-          _EmptySection(
-            text: info.mergeOnlyFormats > 0
-                ? 'No single-file video here. Separate streams are hidden without ffmpeg.'
-                : 'No single-file video formats found.',
+          const _EmptySection(
+            text: 'No supported video formats found on this device.',
           )
         else ...[
           for (final format in videos)

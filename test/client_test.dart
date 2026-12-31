@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pockettube/api.dart';
+import 'package:pockettube/src/core/api.dart';
 
 void main() {
   test('YtdlpApi sends bearer token and a Content-Length JSON body', () async {

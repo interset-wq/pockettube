@@ -200,6 +200,195 @@ def _summarize(url: str) -> dict:
     return summarize_info(_extract_info(url))
 
 
+def _downloaded_filepath(downloaded: dict) -> Path | None:
+    requested = downloaded.get("requested_downloads") or []
+    filepath = None
+    if requested and isinstance(requested[0], dict):
+        filepath = requested[0].get("filepath") or requested[0].get("_filename")
+    if not filepath:
+        filepath = downloaded.get("filepath") or downloaded.get("_filename")
+    return Path(filepath) if filepath else None
+
+
+def _sanitize_filename_part(value: object, limit: int) -> str:
+    text = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", str(value or "")).strip().strip(".")
+    if not text:
+        text = "video"
+    return text[:limit].rstrip() or "video"
+
+
+def _best_audio_entry(summary: dict) -> dict | None:
+    audio_entries = [
+        entry
+        for entry in (summary.get("formats") or [])
+        if isinstance(entry, dict) and entry.get("kind") == "audio"
+    ]
+    if not audio_entries:
+        return None
+    # MediaMuxer can put AAC into MP4; prefer m4a/AAC over Opus/WebM when both exist.
+    for entry in audio_entries:
+        ext = str(entry.get("ext") or "").lower()
+        codec = str(entry.get("acodec") or "").lower()
+        if ext in ("m4a", "mp4", "aac") or codec.startswith("mp4a"):
+            return entry
+    return audio_entries[0]
+
+
+def _host_merge(video_path: Path, audio_path: Path, output_path: Path) -> None:
+    try:
+        import droidpy_android as android
+    except Exception as exc:
+        raise _UserError("merging video and audio is only available in the Android app") from exc
+    try:
+        if not android.has_host("pockettube"):
+            raise _UserError("merging video and audio is only available in the Android app")
+        result = android.call_host(
+            "pockettube",
+            "merge_media",
+            str(video_path),
+            str(audio_path),
+            str(output_path),
+        )
+    except _UserError:
+        raise
+    except Exception as exc:
+        raise _UserError(f"could not merge video and audio: {exc}") from exc
+    if result is not True and str(result).lower() not in ("true", "1", "ok"):
+        raise _UserError(f"could not merge video and audio: {result}")
+    if not output_path.is_file() or output_path.stat().st_size <= 0:
+        raise _UserError("could not merge video and audio: output file was not created")
+
+
+def _download_single_stream(url: str, format_id: str, template: Path, progress_hook) -> tuple[dict, Path]:
+    params = _base_params()
+    params.update(
+        {
+            "format": format_id,
+            "outtmpl": str(template),
+            "progress_hooks": [progress_hook],
+            "continuedl": True,
+            "overwrites": False,
+        }
+    )
+    with _yt_dlp().YoutubeDL(params) as ydl:
+        downloaded = ydl.extract_info(url, download=True)
+    if not isinstance(downloaded, dict):
+        raise _UserError("yt-dlp returned no download information")
+    path = _downloaded_filepath(downloaded)
+    if path is None:
+        raise _UserError("download finished but the output file was not reported")
+    if not path.is_file():
+        raise _UserError(f"downloaded file is missing: {path.name}")
+    return downloaded, path
+
+
+def _download_merged(
+    job_id: str,
+    url: str,
+    summary: dict,
+    video_entry: dict,
+    audio_entry: dict,
+) -> None:
+    assert _downloads_dir is not None
+    video_template = _downloads_dir / f".merge-{job_id}-video.%(ext)s"
+    audio_template = _downloads_dir / f".merge-{job_id}-audio.%(ext)s"
+    merged_path = _downloads_dir / f".merge-{job_id}-merged.mp4"
+    video_path: Path | None = None
+    audio_path: Path | None = None
+    state = {"done_bytes": 0}
+    video_size = int(video_entry.get("size_bytes") or 0)
+    audio_size = int(audio_entry.get("size_bytes") or 0)
+    expected_total = (video_size + audio_size) if video_size + audio_size > 0 else None
+
+    def make_hook():
+        def hook(data: dict) -> None:
+            if _is_cancelled(job_id):
+                raise _Cancelled()
+            status = data.get("status")
+            if status == "downloading":
+                current = int(data.get("downloaded_bytes") or 0)
+                combined = state["done_bytes"] + current
+                fields: dict = {
+                    "state": "downloading",
+                    "downloaded_bytes": combined,
+                    "progress": None,
+                }
+                if expected_total:
+                    fields["progress"] = min(combined / float(expected_total), 0.999)
+                    fields["total_bytes"] = int(expected_total)
+                speed = data.get("speed")
+                if isinstance(speed, (int, float)) and speed > 0:
+                    fields["speed"] = speed
+                    if expected_total:
+                        remaining = expected_total - combined
+                        if remaining > 0:
+                            fields["eta"] = remaining / speed
+                _update_job(job_id, **fields)
+            elif status == "finished":
+                final = data.get("total_bytes") or data.get("downloaded_bytes") or 0
+                state["done_bytes"] += int(final)
+
+        return hook
+
+    try:
+        _update_job(
+            job_id,
+            state="downloading",
+            progress=0.0,
+            downloaded_bytes=0,
+            total_bytes=int(expected_total) if expected_total else None,
+        )
+        video_info, video_path = _download_single_stream(
+            url, str(video_entry["format_id"]), video_template, make_hook()
+        )
+        if _is_cancelled(job_id):
+            raise _Cancelled()
+        _audio_info, audio_path = _download_single_stream(
+            url, str(audio_entry["format_id"]), audio_template, make_hook()
+        )
+        if _is_cancelled(job_id):
+            raise _Cancelled()
+        _update_job(job_id, state="processing", progress=0.999, speed=0, eta=0)
+        _host_merge(video_path, audio_path, merged_path)
+        title = str(summary.get("title") or video_info.get("title") or "video")
+        media_id = str(summary.get("id") or video_info.get("id") or job_id)
+        final_name = (
+            f"{_sanitize_filename_part(title, 80)} "
+            f"[{_sanitize_filename_part(media_id, 32)}].mp4"
+        )
+        final_path = _downloads_dir / final_name
+        merged_path.replace(final_path)
+        entry = _register_file(
+            final_path,
+            video_info,
+            str(video_entry["format_id"]),
+            "video",
+            url,
+            str(video_entry.get("label") or ""),
+        )
+        _update_job(
+            job_id,
+            state="finished",
+            progress=1.0,
+            downloaded_bytes=entry["size"],
+            total_bytes=entry["size"],
+            speed=0,
+            eta=0,
+            filename=entry["name"],
+            file_id=entry["id"],
+            title=entry["title"],
+        )
+        _host_call("download_finished", entry["title"], entry["name"])
+    finally:
+        for path in (video_path, audio_path, merged_path):
+            if path is None:
+                continue
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 # --------------------------------------------------------------------------
 # Library persistence
 
@@ -444,17 +633,10 @@ def _run_download(job_id: str, url: str, format_id: str | None) -> None:
         summary = summarize_info(info)
         available = {entry["format_id"]: entry for entry in summary["formats"]}
         if not available:
-            if summary["merge_only_formats"]:
-                raise _UserError(
-                    "this site only offers separate video and audio streams; "
-                    "merging them needs ffmpeg, which is not bundled in this app"
-                )
             raise _UserError("no downloadable format was found for this URL")
         chosen = format_id or summary.get("best_format_id")
         if chosen not in available:
-            raise _UserError(
-                f"format {chosen!r} is not available as a single file without ffmpeg"
-            )
+            raise _UserError(f"format {chosen!r} is not available for download")
         chosen_entry = available[chosen]
         _update_job(
             job_id,
@@ -467,6 +649,13 @@ def _run_download(job_id: str, url: str, format_id: str | None) -> None:
             progress=0.0,
         )
         _host_call("download_started", job_id, summary["title"])
+
+        if chosen_entry.get("requires_merge"):
+            audio_entry = _best_audio_entry(summary)
+            if audio_entry is None:
+                raise _UserError("this video format has no separate audio stream to merge")
+            _download_merged(job_id, url, summary, chosen_entry, audio_entry)
+            return
 
         params = _base_params()
         params.update(
@@ -486,15 +675,9 @@ def _run_download(job_id: str, url: str, format_id: str | None) -> None:
         if not isinstance(downloaded, dict):
             raise _UserError("yt-dlp returned no download information")
 
-        filepath = None
-        requested = downloaded.get("requested_downloads") or []
-        if requested and isinstance(requested[0], dict):
-            filepath = requested[0].get("filepath") or requested[0].get("_filename")
-        if not filepath:
-            filepath = downloaded.get("filepath") or downloaded.get("_filename")
-        if not filepath:
+        path = _downloaded_filepath(downloaded)
+        if path is None:
             raise _UserError("download finished but the output file was not reported")
-        path = Path(filepath)
         if not path.is_file():
             raise _UserError(f"downloaded file is missing: {path.name}")
         if path.parent.resolve() != _downloads_dir.resolve():

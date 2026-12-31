@@ -74,8 +74,9 @@ host tests and other apps.
 yt-dlp formats are grouped by whether they can be saved in-process without ffmpeg:
 
 - `video`: one file that already contains video (and audio, when yt-dlp reports it or for unknown-codec HLS/direct links);
+- `video` with `requires_merge: true`: a video-only DASH stream (`acodec == "none"`). These are exposed as downloadable video choices and paired with the best audio-only format at download time;
 - `audio`: audio-only (`vcodec == "none"`, `audio only` resolution, or a direct audio file);
-- hidden: video-only or audio-only stream that needs merging (`acodec == "none"`), storyboards/images, and `mhtml` formats. The count is returned as `merge_only_formats`.
+- hidden: storyboards/images and `mhtml` formats. The count of video-only entries is returned as `merge_only_formats`.
 
 `formats` are sorted by quality, deduplicated and capped (25 video, 10 audio). Each entry carries a display `label` (`720p`, `1080p60`, `192 kbps`, `MP4`) and `detail` line (`MP4 · H.264 + AAC · 45.5 MB`).
 
@@ -84,6 +85,7 @@ yt-dlp formats are grouped by whether they can be saved in-process without ffmpe
 - `state`: `queued` -> `extracting` (validation extraction) -> `queued` (format validated) -> `downloading` -> `processing` -> `finished`, or `error` / `cancelled`. Jobs left in an active state when the process stops are marked `interrupted` at the next `start()` and surfaced through `/api/v1/jobs` (they are not auto-resumed).
 - `progress` is `downloaded / total` when the byte total is known, otherwise `fragment_index / fragment_count` for HLS, otherwise `null` (indeterminate).
 - The download first extracts info to validate the chosen `format_id`, then extracts once more with that format fixed. Reusing the validation info is unsafe: a processed info dict already carries yt-dlp's default `requested_formats` selection, which would download the wrong stream.
+- Formats with `requires_merge` download the video-only and best audio-only streams separately into temporary `.merge-<job>-*` files, then invoke the Android host callback `merge_media`. The app's `MediaMerger` remuxes MP4 video + AAC audio with `MediaExtractor`/`MediaMuxer` without re-encoding; temporary files are removed after success or failure. Host tests stub `droidpy_android` or assert the clean failure when no host is registered.
 - yt-dlp is configured with `noplaylist`, `quit`, `no_warnings`, `noprogress` and `js_runtimes: {}`. External JS runtimes need subprocesses, which the in-process Android runtime cannot provide, so yt-dlp's YouTube challenge solver is disabled.
 
 ## Build
@@ -126,13 +128,14 @@ an installed `droidpy` package, `DROIDPY_ROOT`, or a sibling `../pymobile` /
 
 ## Known limits
 
-No ffmpeg: split video/audio streams cannot be merged; no format conversion,
-remuxing beyond yt-dlp's built-in `FixupM3u8`, thumbnails, or subtitles. No JS
-runtime: sites that require solving player challenges may fail or expose fewer
-formats. Pure Python only: no `curl-cffi`, `brotli` or `pycryptodomex` extras.
-No subprocesses. Downloads live in the app's private files directory; the
-service stops when the app process ends, leaving interrupted jobs recorded in
-`jobs.json`. The generated foreground service keeps the process alive while a
+No ffmpeg: split video/audio streams are merged only through Android's
+`MediaExtractor`/`MediaMuxer` when the codecs are MP4-compatible (for example
+H.264/HEVC video + AAC audio such as Bilibili DASH); incompatible codecs fail
+cleanly. No format conversion, thumbnails, or subtitles. No JS runtime: sites
+that require solving player challenges may fail or expose fewer formats. Pure
+Python only: no `curl-cffi`, `brotli` or `pycryptodomex` extras. No subprocesses.
+Downloads live in the app's private files directory; the service stops when the
+app process ends, leaving interrupted jobs recorded in `jobs.json`. The generated foreground service keeps the process alive while a
 download is active but does not restart the Python service after process death.
 In-process app export (MediaStore/SAF) is handled by the consumer UI, not the
 core service.

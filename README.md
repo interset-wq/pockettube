@@ -26,7 +26,8 @@ Flutter UI (lib/)
     ├─ MethodChannel: startCore / openFile / shareFile / startForeground /
     │  updateForeground / stopForeground / readClipboard / copyText / shareText /
     │  deviceInfo / runtimeInfo / importCookies / exportFile /
-    │  extractorCatalog / hostPing / sendTestNotification
+    │  extractorCatalog / hostPing / sendTestNotification /
+    │  playerOpen / playerPlay / playerPause / playerSeek / playerState / playerClose
     │  Download tab (analyze / pick format), Library tab (progress / files /
     │  export), Engine tab (diagnostics / extras / typed bindings / callbacks)
     ▼
@@ -35,6 +36,8 @@ MainActivity.kt
     ├─ YtdlpClient.* direct Kotlin bindings           ← generated typed API
     ├─ DroidpyFiles / ForegroundService / Permissions
     ├─ DroidpyDocuments / Media / Clipboard / Device / Notifications
+    ├─ NativePlayerHost (Media3 ExoPlayer) + SurfaceProducer texture
+    ├─ MediaMerger (MediaExtractor + MediaMuxer) via "merge_media" host callback
     └─ DroidpyPlatform host "pockettube" + optional host events
     ▼
 Self-hosted droidpy CPython 3.14 + yt-dlp + certifi   (inside ytdlp_core-0.1.0-android.aar)
@@ -72,8 +75,9 @@ demo without going through the loopback HTTP server.
 
 ### What the app does
 
-- **Download tab**: paste a link through the generated `DroidpyClipboard` helper (or type one), analyze it, see the thumbnail/title/metadata, then choose a single-file video+audio format or an audio-only format. Formats that would need ffmpeg to merge separate streams are hidden and counted in a notice.
-- **Library tab**: live progress cards (percentage, bytes, speed, ETA, cancel), failed/cancelled job cards with yt-dlp's error message, interrupted jobs from the previous process shown as needing attention, and the saved-files list (open via `DroidpyFiles`, share via the system share sheet, export via `DroidpyMedia` to `Movies/PocketTube` for video / `Pictures/PocketTube` for images or via the `DroidpyDocuments` SAF create-document picker for audio, copy source link via `DroidpyClipboard`, delete with confirmation). Active downloads start/update/stop the generated `DroidpyForegroundService` with a Cancel notification action.
+- **Download tab**: paste a link through the generated `DroidpyClipboard` helper (or type one), analyze it, see the thumbnail/title/metadata, then choose a single-file video+audio format, a separate DASH video stream (merged with the best audio stream on-device), or an audio-only format. Video-only formats are marked `merges audio` and counted in a notice.
+- **Library tab**: live progress cards (percentage, bytes, speed, ETA, cancel), failed/cancelled job cards with yt-dlp's error message, interrupted jobs from the previous process shown as needing attention, and the saved-files list (tap to play in-app, share via the system share sheet, open with another app via `DroidpyFiles`, export via `DroidpyMedia` to `Movies/PocketTube` for video / `Pictures/PocketTube` for images or via the `DroidpyDocuments` SAF create-document picker for audio, copy source link via `DroidpyClipboard`, delete with confirmation). Active downloads start/update/stop the generated `DroidpyForegroundService` with a Cancel notification action.
+- **In-app player**: tapping a saved video or audio file pushes a dedicated Flutter player screen backed by native Android ExoPlayer (Media3). It provides a scrubbable seek bar, play/pause, 10-second skip controls, aspect-ratio-aware video rendering, an artwork view for audio, buffering state and retryable error reporting. Playback is local-file only and stops when the player screen closes.
 - **Engine tab**: `DroidpyDiagnostics.formatReport()` + `YtdlpCore.diagnostics()`, `DroidpyDevice`/notification/device info, cookie import via the SAF `DroidpyDocuments` picker, the typed Kotlin extractor catalog with 1,755 bundled extractors, a Python-to-Java `hostPing` callback demo, diagnostics copy/share actions and a `DroidpyNotifications` status notification demo.
 - **About sheet**: runtime versions from `/health` and the current limitations.
 - UI is Material 3 dark theme, no third-party Dart packages, no plugin dependencies.
@@ -124,13 +128,19 @@ only suitable for local demos.
 ```bash
 # from the repository root (droidpy installed or DROIDPY_ROOT set)
 python3 -m unittest discover -s core/tests     # formats + HTTP service with a fake yt-dlp
+dart format --output=none --set-exit-if-changed lib test
 flutter analyze
-flutter test                                   # formatting helpers, API models, HTTP client (11 tests)
+flutter test                                   # formatting helpers, API models, HTTP client, player state (13 tests)
 ```
 
 ## Verified
 
 On a physical Huawei DIO-AN00 (Android 12, arm64-v8a) with the release APK:
+
+- In-app playback + Bilibili merge verification (2026-12-31, release APK 21.2 MB):
+  - Bilibili analyze listed 12 video-only formats with `merges audio` plus 3 audio-only formats.
+  - Downloading a 360p H.264 video stream downloaded video + best AAC audio into temporary files, merged them on-device via `MediaExtractor`/`MediaMuxer` into a 14.0 MB MP4, cleaned temp files, and registered it in Library as `MP4 · 360p`.
+  - Tapping the merged file opened the in-app player with the video visible (Flutter external texture) and audio playing; controls showed time, playback state and seeking.
 
 - Feature-showcase verification (2026-12-31, release APK 20.7 MB):
   - Engine tab displayed `droidpy 1.0.0 (core 0.1.0)`, payload id, Python
@@ -200,9 +210,9 @@ challenge solver, which was also unreachable from the test network).
 
 ## Limitations
 
-- **No ffmpeg.** yt-dlp can only save a single file as delivered by the site. Formats whose video and audio are separate (YouTube, Bilibili video, most DASH/HLS split sources) cannot be merged, so the core hides them and only offers combined video+audio or audio-only formats. This also means no format conversion, remuxing beyond yt-dlp's built-in `FixupM3u8`, or embedding thumbnails/subtitles.
+- **No ffmpeg.** yt-dlp can only save single files as delivered by the site. Separate DASH video/audio streams are merged on-device for MP4-compatible codecs (for example Bilibili H.264/HEVC + AAC) with Android `MediaExtractor`/`MediaMuxer` via the `merge_media` host callback, without re-encoding. At startup the Download tab probes the device MP4 muxer via `mergeCapabilities` and hides merge formats whose video codec is unsupported (AV1/VP9 are rejected by many Android 12 devices), while unsupported combinations still fail with a codec-specific error. There is still no format conversion, remuxing beyond `FixupM3u8`/MP4 merge, or thumbnail/subtitle embedding.
 - **No JavaScript runtime.** yt-dlp's YouTube `nsig`/player challenge solving needs Deno/Node/Bun/QuickJS as an external process; Android apps cannot spawn arbitrary binaries from Python, so JS runtimes are disabled and sites that require them may fail or expose fewer formats.
-- **Pure-Python stack only.** `yt-dlp` and `certifi` are pure Python; no `curl-cffi` (TLS impersonation), no `brotli`, no `pycryptodomex` extras. Sites needing those extras may fail.
+- **Pure-Python download stack.** `yt-dlp` and `certifi` are pure Python; no `curl-cffi` (TLS impersonation), no `brotli`, no `pycryptodomex` extras. Sites needing those extras may fail. MP4 remuxing is handled natively in Kotlin (`MediaMerger.kt`), not by ffmpeg.
 - **In-process constraints** of the droidpy runtime: one Python runtime per app, GIL, no subprocesses. While a download is active the app runs the generated foreground service with a Cancel notification action; if Android still kills the process, jobs on disk are marked `interrupted` at the next start (they are not auto-resumed) and finished files stay in the library.
 - **Storage** is the app's private `filesDir/ytdlp/downloads`; `cookies.txt` stays in private `filesDir/ytdlp` and is imported through SAF. Video/images can be exported to public `Movies/PocketTube` / `Pictures/PocketTube` through `DroidpyMedia` (API 29+); audio/other files use the `DroidpyDocuments` create-document picker and `copyFromFile`. Exported copies are independent of Library deletion.
 - **Background-start limit**: the foreground service is started from the visible app; Android 12+ rejects background starts without an exemption, in which case the helper returns `false` and the download still runs while the process lives.
@@ -213,15 +223,24 @@ challenge solver, which was also unreachable from the test network).
 ```
 pockettube/
 ├── lib/
-│   ├── main.dart          # app shell, bootstrap gate, theme, About sheet
-│   ├── api.dart           # loopback HTTP client + models
-│   ├── download_tab.dart  # URL input, analyze, format picker
-│   ├── library_tab.dart   # active jobs, failed jobs, saved files + export
-│   ├── engine_tab.dart    # diagnostics, platform extras, catalog, callbacks
-│   ├── format.dart        # byte/time formatting helpers
-│   └── palette.dart       # dark theme color tokens
-├── test/                  # format, model and HTTP client tests
-├── android/               # generated Flutter Android project + MainActivity bridge
+│   ├── main.dart                          # Flutter entrypoint
+│   └── src/
+│       ├── app.dart                       # app shell, bootstrap gate, theme, tabs
+│       ├── core/
+│       │   ├── api.dart                   # loopback HTTP client + models
+│       │   ├── format.dart                # byte/time formatting helpers
+│       │   ├── native_channel.dart        # shared MethodChannel
+│       │   └── palette.dart               # dark theme color tokens
+│       ├── features/
+│       │   ├── download/download_tab.dart # URL input, analyze, format picker
+│       │   ├── library/library_tab.dart   # jobs, saved files, actions + export
+│       │   ├── engine/engine_tab.dart     # diagnostics, extras, catalog, callbacks
+│       │   └── player/
+│       │       ├── player_controller.dart # player state + channel control
+│       │       └── player_screen.dart     # in-app video/audio player UI
+│       └── widgets/about_sheet.dart       # About bottom sheet
+├── test/                  # format, model, HTTP client and player state tests
+├── android/               # Flutter Android project, MainActivity and NativePlayer bridges
 ├── core/                  # droidpy project (droidpy.toml, src/ytdlp_core, tests)
 ├── scripts/build-android.sh
 └── .github/workflows/     # core/Flutter CI and x86_64 release APK build

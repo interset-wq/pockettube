@@ -3,13 +3,10 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'api.dart';
-import 'format.dart';
-import 'palette.dart';
-
-const MethodChannel _channel = MethodChannel(
-  'dev.intersetwq.pockettube/native',
-);
+import '../../core/api.dart';
+import '../../core/format.dart';
+import '../../core/native_channel.dart';
+import '../../core/palette.dart';
 
 class EngineTab extends StatefulWidget {
   const EngineTab({super.key, required this.api});
@@ -92,7 +89,7 @@ class _EngineTabState extends State<EngineTab>
       });
     }
     try {
-      final data = await _channel.invokeMapMethod<String, dynamic>(
+      final data = await nativeChannel.invokeMapMethod<String, dynamic>(
         'runtimeInfo',
       );
       if (!mounted) return;
@@ -124,7 +121,7 @@ class _EngineTabState extends State<EngineTab>
       setState(() => _loadingDevice = true);
     }
     try {
-      final data = await _channel.invokeMapMethod<String, dynamic>(
+      final data = await nativeChannel.invokeMapMethod<String, dynamic>(
         'deviceInfo',
       );
       if (!mounted) return;
@@ -163,7 +160,7 @@ class _EngineTabState extends State<EngineTab>
     if (_cookiesBusy) return;
     setState(() => _cookiesBusy = true);
     try {
-      final result = await _channel.invokeMapMethod<String, dynamic>(
+      final result = await nativeChannel.invokeMapMethod<String, dynamic>(
         'importCookies',
       );
       if (!mounted) return;
@@ -204,7 +201,7 @@ class _EngineTabState extends State<EngineTab>
       _catalogError = null;
     });
     try {
-      final result = await _channel.invokeMapMethod<String, dynamic>(
+      final result = await nativeChannel.invokeMapMethod<String, dynamic>(
         'extractorCatalog',
         {'query': _catalogController.text.trim(), 'limit': 12},
       );
@@ -249,7 +246,7 @@ class _EngineTabState extends State<EngineTab>
       _pingError = null;
     });
     try {
-      final reply = await _channel.invokeMethod<String>('hostPing', {
+      final reply = await nativeChannel.invokeMethod<String>('hostPing', {
         'message': _pingController.text.trim(),
       });
       if (!mounted) return;
@@ -276,7 +273,7 @@ class _EngineTabState extends State<EngineTab>
     if (_sendingNotification) return;
     setState(() => _sendingNotification = true);
     try {
-      final result = await _channel.invokeMapMethod<String, dynamic>(
+      final result = await nativeChannel.invokeMapMethod<String, dynamic>(
         'sendTestNotification',
         {
           'title': 'PocketTube engine is ready',
@@ -313,7 +310,7 @@ class _EngineTabState extends State<EngineTab>
   Future<void> _copyText(String label, String text) async {
     if (text.isEmpty) return;
     try {
-      final copied = await _channel.invokeMethod<bool>('copyText', {
+      final copied = await nativeChannel.invokeMethod<bool>('copyText', {
         'text': text,
       });
       _snack(copied == true ? '$label copied' : 'Could not copy $label.');
@@ -327,7 +324,7 @@ class _EngineTabState extends State<EngineTab>
   Future<void> _shareText(String title, String text) async {
     if (text.isEmpty) return;
     try {
-      final shared = await _channel.invokeMethod<bool>('shareText', {
+      final shared = await nativeChannel.invokeMethod<bool>('shareText', {
         'text': text,
         'title': title,
         'mime': 'text/plain',

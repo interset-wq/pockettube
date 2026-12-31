@@ -119,6 +119,7 @@ android {
 
 dependencies {
     implementation(files("libs/ytdlp_core-0.1.0-android.aar"))
+    implementation("androidx.media3:media3-exoplayer:1.9.1")
 }
 
 kotlin {

@@ -53,6 +53,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private lateinit var playerHost: NativePlayerHost
     private var pendingCookiesResult: MethodChannel.Result? = null
     private var pendingExportResult: MethodChannel.Result? = null
     private var pendingExportFile: File? = null
@@ -60,6 +61,7 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         DroidpyForegroundService.setCancelListener { jobId -> cancelCoreJob(jobId) }
+        playerHost = NativePlayerHost(applicationContext, flutterEngine.renderer)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -126,6 +128,37 @@ class MainActivity : FlutterActivity() {
                         call.argument<String>("title") ?: "PocketTube",
                         call.argument<String>("text") ?: "Python and yt-dlp are ready.",
                         result,
+                    )
+                    "playerOpen" -> playerOpen(
+                        call.argument<String>("name"),
+                        call.argument<Boolean>("autoplay") ?: true,
+                        call.argument<Boolean>("video") ?: true,
+                        result,
+                    )
+                    "playerPlay" -> {
+                        playerHost.play()
+                        result.success(true)
+                    }
+                    "playerPause" -> {
+                        playerHost.pause()
+                        result.success(true)
+                    }
+                    "playerSeek" -> {
+                        val positionMs =
+                            (call.argument<Any>("positionMs") as? Number)?.toLong() ?: 0L
+                        playerHost.seekTo(positionMs)
+                        result.success(true)
+                    }
+                    "playerState" -> result.success(playerHost.state())
+                    "playerClose" -> {
+                        playerHost.close()
+                        result.success(true)
+                    }
+                    "mergeCapabilities" -> result.success(
+                        mapOf(
+                            "supportedVideoMimes" to
+                                MediaMerger.supportedVideoMimes(cacheDir),
+                        ),
                     )
                     else -> result.notImplemented()
                 }
@@ -278,6 +311,20 @@ class MainActivity : FlutterActivity() {
         return file
     }
 
+    private fun playerOpen(
+        name: String?,
+        autoplay: Boolean,
+        video: Boolean,
+        result: MethodChannel.Result,
+    ) {
+        try {
+            val file = resolveDownload(name)
+            result.success(playerHost.open(file, autoplay, video))
+        } catch (error: Throwable) {
+            result.error("player_open_failed", error.message ?: error.toString(), null)
+        }
+    }
+
     private fun openFile(name: String?, mime: String?, result: MethodChannel.Result) {
         try {
             val file = resolveDownload(name)
@@ -333,6 +380,30 @@ class MainActivity : FlutterActivity() {
                     }
                     "download_finished" -> {
                         Log.i(TAG, "Python host event download_finished=${args.getOrNull(1)}")
+                        true
+                    }
+                    "merge_media" -> {
+                        val videoPath = args.getOrNull(0)?.toString()
+                            ?: throw IllegalArgumentException("video path is required")
+                        val audioPath = args.getOrNull(1)?.toString()
+                            ?: throw IllegalArgumentException("audio path is required")
+                        val outputPath = args.getOrNull(2)?.toString()
+                            ?: throw IllegalArgumentException("output path is required")
+                        val root = File(filesDir, "ytdlp/downloads").canonicalFile
+                        fun privateFile(path: String, mustExist: Boolean): File {
+                            val file = File(path).canonicalFile
+                            if (file.parentFile != root) {
+                                throw IllegalArgumentException("Invalid media path")
+                            }
+                            if (mustExist && !file.isFile) {
+                                throw IllegalArgumentException("Media file is not available")
+                            }
+                            return file
+                        }
+                        val video = privateFile(videoPath, true)
+                        val audio = privateFile(audioPath, true)
+                        val output = privateFile(outputPath, false)
+                        MediaMerger.merge(video, audio, output)
                         true
                     }
                     else -> throw IllegalArgumentException("unknown host method: $method")

@@ -54,6 +54,8 @@ class MediaFormat {
     required this.sizeBytes,
     required this.height,
     required this.fps,
+    required this.vcodec,
+    required this.requiresMerge,
   });
 
   factory MediaFormat.fromJson(Map<String, dynamic> json) {
@@ -66,6 +68,8 @@ class MediaFormat {
       sizeBytes: _asInt(json['size_bytes']),
       height: _asInt(json['height']),
       fps: _asDouble(json['fps']),
+      vcodec: _asString(json['vcodec']),
+      requiresMerge: json['requires_merge'] == true,
     );
   }
 
@@ -77,6 +81,8 @@ class MediaFormat {
   final int? sizeBytes;
   final int? height;
   final double? fps;
+  final String vcodec;
+  final bool requiresMerge;
 
   bool get isAudio => kind == 'audio';
 }

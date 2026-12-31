@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pockettube/api.dart';
+import 'package:pockettube/src/core/api.dart';
 
 void main() {
   test('MediaInfo parses formats and splits video/audio', () {
@@ -19,10 +19,12 @@ void main() {
           'kind': 'video',
           'ext': 'mp4',
           'label': '1280p',
-          'detail': 'MP4 · ~45.5 MB',
+          'detail': 'MP4 · ~45.5 MB · merges audio',
           'size_bytes': 47754768,
           'height': 1280,
           'fps': 29.99,
+          'vcodec': 'avc1.640028',
+          'requires_merge': true,
         },
         {
           'format_id': '30280',
@@ -40,6 +42,7 @@ void main() {
     expect(info.bestFormatId, '2');
     expect(info.videoFormats.single.formatId, '2');
     expect(info.videoFormats.single.height, 1280);
+    expect(info.videoFormats.single.requiresMerge, isTrue);
     expect(info.audioFormats.single.isAudio, isTrue);
     expect(info.audioFormats.single.label, '192 kbps');
   });

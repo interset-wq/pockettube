@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pockettube/format.dart';
+import 'package:pockettube/src/core/format.dart';
 
 void main() {
   test('formatBytes scales units', () {

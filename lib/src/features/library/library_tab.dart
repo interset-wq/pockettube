@@ -3,13 +3,11 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'api.dart';
-import 'format.dart';
-import 'palette.dart';
-
-const MethodChannel _channel = MethodChannel(
-  'dev.intersetwq.pockettube/native',
-);
+import '../../core/api.dart';
+import '../../core/format.dart';
+import '../../core/native_channel.dart';
+import '../../core/palette.dart';
+import '../player/player_screen.dart';
 
 class LibraryTab extends StatefulWidget {
   const LibraryTab({super.key, required this.api});
@@ -113,7 +111,7 @@ class LibraryTabState extends State<LibraryTab>
       if (_foregroundJobId != null) {
         _foregroundJobId = null;
         try {
-          await _channel.invokeMethod('stopForeground');
+          await nativeChannel.invokeMethod('stopForeground');
         } catch (_) {}
       }
       return;
@@ -129,7 +127,7 @@ class LibraryTabState extends State<LibraryTab>
         ? '${active.length} downloads active'
         : 'Downloading · $percent';
     try {
-      await _channel.invokeMethod('startForeground', {
+      await nativeChannel.invokeMethod('startForeground', {
         'jobId': job.id,
         'title': title,
         'text': text,
@@ -157,9 +155,15 @@ class LibraryTabState extends State<LibraryTab>
     }
   }
 
-  Future<void> _open(MediaFile file) async {
+  void _play(MediaFile file) {
+    Navigator.of(
+      context,
+    ).push(MaterialPageRoute<void>(builder: (_) => PlayerScreen(file: file)));
+  }
+
+  Future<void> _openExternal(MediaFile file) async {
     try {
-      await _channel.invokeMethod('openFile', {
+      await nativeChannel.invokeMethod('openFile', {
         'name': file.name,
         'mime': file.mime,
       });
@@ -172,7 +176,7 @@ class LibraryTabState extends State<LibraryTab>
 
   Future<void> _share(MediaFile file) async {
     try {
-      await _channel.invokeMethod('shareFile', {
+      await nativeChannel.invokeMethod('shareFile', {
         'name': file.name,
         'mime': file.mime,
         'title': file.title,
@@ -190,7 +194,7 @@ class LibraryTabState extends State<LibraryTab>
       return;
     }
     try {
-      final copied = await _channel.invokeMethod<bool>('copyText', {
+      final copied = await nativeChannel.invokeMethod<bool>('copyText', {
         'text': file.sourceUrl,
       });
       _snack(
@@ -205,7 +209,7 @@ class LibraryTabState extends State<LibraryTab>
 
   Future<void> _export(MediaFile file) async {
     try {
-      final result = await _channel.invokeMapMethod<String, dynamic>(
+      final result = await nativeChannel.invokeMapMethod<String, dynamic>(
         'exportFile',
         {'name': file.name, 'mime': file.mime},
       );
@@ -335,7 +339,8 @@ class LibraryTabState extends State<LibraryTab>
                   padding: const EdgeInsets.only(bottom: 10),
                   child: _FileCard(
                     file: file,
-                    onOpen: () => _open(file),
+                    onPlay: () => _play(file),
+                    onOpenExternal: () => _openExternal(file),
                     onShare: () => _share(file),
                     onExport: () => _export(file),
                     onCopyLink: () => _copyLink(file),
@@ -620,7 +625,8 @@ class _FailedJobCard extends StatelessWidget {
 class _FileCard extends StatelessWidget {
   const _FileCard({
     required this.file,
-    required this.onOpen,
+    required this.onPlay,
+    required this.onOpenExternal,
     required this.onShare,
     required this.onExport,
     required this.onCopyLink,
@@ -628,7 +634,8 @@ class _FileCard extends StatelessWidget {
   });
 
   final MediaFile file;
-  final VoidCallback onOpen;
+  final VoidCallback onPlay;
+  final VoidCallback onOpenExternal;
   final VoidCallback onShare;
   final VoidCallback onExport;
   final VoidCallback onCopyLink;
@@ -652,7 +659,7 @@ class _FileCard extends StatelessWidget {
       borderRadius: BorderRadius.circular(18),
       child: InkWell(
         borderRadius: BorderRadius.circular(18),
-        onTap: onOpen,
+        onTap: onPlay,
         child: Container(
           padding: const EdgeInsets.fromLTRB(12, 12, 6, 12),
           decoration: BoxDecoration(
@@ -729,6 +736,9 @@ class _FileCard extends StatelessWidget {
                 icon: const Icon(Icons.more_vert_rounded, size: 20),
                 onSelected: (value) {
                   switch (value) {
+                    case 'open_external':
+                      onOpenExternal();
+                      break;
                     case 'export':
                       onExport();
                       break;
@@ -741,6 +751,15 @@ class _FileCard extends StatelessWidget {
                   }
                 },
                 itemBuilder: (context) => const [
+                  PopupMenuItem(
+                    value: 'open_external',
+                    child: ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(Icons.open_in_new_rounded, size: 20),
+                      title: Text('Open with another app'),
+                    ),
+                  ),
                   PopupMenuItem(
                     value: 'export',
                     child: ListTile(

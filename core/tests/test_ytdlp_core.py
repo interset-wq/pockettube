@@ -157,19 +157,36 @@ class FakeYDL:
 
     def _download(self, info):
         hook = self.params["progress_hooks"][0]
+        fmt_id = str(self.params.get("format") or "22")
+        entry = next(
+            (fmt for fmt in SAMPLE_INFO["formats"] if str(fmt.get("format_id")) == fmt_id),
+            {},
+        )
+        ext = str(entry.get("ext") or "mp4")
+        if fmt_id == "137":
+            data = b"V" * 900
+        elif fmt_id == "30280":
+            data = b"A" * 400
+        else:
+            data = b"0123456789" * 11
+        template = str(self.params["outtmpl"])
+        out = Path(
+            template.replace("%(title).80s", "Demo clip")
+            .replace("%(id)s", "demo")
+            .replace("%(ext)s", ext)
+        )
+        total = len(data)
         hook(
             {
                 "status": "downloading",
-                "downloaded_bytes": 50,
-                "total_bytes": 100,
+                "downloaded_bytes": total // 2,
+                "total_bytes": total,
                 "speed": 2048.0,
                 "eta": 3,
             }
         )
-        template = self.params["outtmpl"]
-        out = Path(template.replace("%(title).80s [%(id)s].%(ext)s", "Demo clip [demo].mp4"))
-        out.write_bytes(b"0123456789" * 11)
-        hook({"status": "finished", "total_bytes": 110, "filename": str(out)})
+        out.write_bytes(data)
+        hook({"status": "finished", "total_bytes": total, "filename": str(out)})
         payload = json.loads(json.dumps(info))
         payload["requested_downloads"] = [{"filepath": str(out)}]
         return payload
@@ -197,7 +214,10 @@ class FormatSummaryTests(unittest.TestCase):
     def test_classify_format_kinds(self):
         self.assertEqual(classify_format({"format_id": "18", "ext": "mp4", "vcodec": "avc1", "acodec": "mp4a"}), "video")
         self.assertEqual(classify_format({"format_id": "1", "ext": "m4a", "vcodec": "none", "acodec": "mp4a"}), "audio")
-        self.assertEqual(classify_format({"format_id": "2", "ext": "mp4", "vcodec": "avc1", "acodec": "none"}), "merge")
+        self.assertEqual(
+            classify_format({"format_id": "2", "ext": "mp4", "vcodec": "avc1", "acodec": "none"}),
+            "video_only",
+        )
         self.assertEqual(
             classify_format({"format_id": "0", "ext": "mp4", "width": 360, "height": 640, "vcodec": None, "acodec": None}),
             "video",
@@ -224,17 +244,48 @@ class FormatSummaryTests(unittest.TestCase):
         self.assertEqual(summary["duration"], 12)
         self.assertEqual(summary["best_format_id"], "22")
         self.assertEqual(summary["merge_only_formats"], 1)
-        self.assertEqual([item["format_id"] for item in summary["formats"]], ["22", "18", "30280"])
-        video, _, audio = summary["formats"]
+        self.assertEqual(
+            [item["format_id"] for item in summary["formats"]],
+            ["137", "22", "18", "30280"],
+        )
+        merged_video, video, compact, audio = summary["formats"]
+        self.assertEqual(merged_video["kind"], "video")
+        self.assertTrue(merged_video["requires_merge"])
+        self.assertEqual(merged_video["label"], "1080p")
+        self.assertIn("merges audio", merged_video["detail"])
         self.assertEqual(video["kind"], "video")
+        self.assertFalse(video["requires_merge"])
+        self.assertEqual(compact["label"], "360p")
         self.assertEqual(video["label"], "720p")
         self.assertIn("H.264 + AAC", video["detail"])
         self.assertIn("~4.9 KB", video["detail"])
         self.assertEqual(audio["kind"], "audio")
         self.assertEqual(audio["label"], "192 kbps")
         self.assertIn("M4A · AAC", audio["detail"])
-        self.assertEqual(summary["video_format_count"], 2)
+        self.assertEqual(summary["video_format_count"], 3)
         self.assertEqual(summary["audio_format_count"], 1)
+
+    def test_best_format_prefers_combined_then_merged_video_then_audio(self):
+        audio = {
+            "format_id": "30280",
+            "ext": "m4a",
+            "vcodec": "none",
+            "acodec": "mp4a.40.2",
+            "abr": 192,
+        }
+        video_only = {
+            "format_id": "30080",
+            "ext": "mp4",
+            "width": 1920,
+            "height": 1080,
+            "vcodec": "avc1.640028",
+            "acodec": "none",
+        }
+        summary = summarize_info({"id": "bili", "title": "Bili", "formats": [audio, video_only]})
+        self.assertEqual(summary["best_format_id"], "30080")
+        self.assertEqual(summary["merge_only_formats"], 1)
+        audio_only = summarize_info({"id": "a", "title": "Audio", "formats": [audio]})
+        self.assertEqual(audio_only["best_format_id"], "30280")
 
     def test_thumbnail_fallback_and_helpers(self):
         info = {
@@ -276,6 +327,15 @@ class FormatSummaryTests(unittest.TestCase):
         self.assertEqual(audio["size_bytes"], 44 * 1000 // 8 * 200)
         self.assertFalse(audio["size_exact"])
         self.assertIn("~1.0 MB", audio["detail"])
+
+    def test_best_audio_prefers_aac_for_mp4_merge(self):
+        summary = {
+            "formats": [
+                {"kind": "audio", "format_id": "opus", "ext": "webm", "acodec": "opus"},
+                {"kind": "audio", "format_id": "aac", "ext": "m4a", "acodec": "mp4a.40.2"},
+            ]
+        }
+        self.assertEqual(service._best_audio_entry(summary)["format_id"], "aac")
 
     def test_direct_media_link_has_placeholder_details(self):
         summary = summarize_info(
@@ -409,7 +469,10 @@ class FakeYtdlpServiceTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(payload["title"], "Demo clip")
         self.assertEqual(payload["merge_only_formats"], 1)
-        self.assertEqual([item["format_id"] for item in payload["formats"]], ["22", "18", "30280"])
+        self.assertEqual(
+            [item["format_id"] for item in payload["formats"]],
+            ["137", "22", "18", "30280"],
+        )
 
     def test_info_rejects_bad_input_and_surfaces_extractor_errors(self):
         status, payload = request("POST", f"{self.base}/api/v1/info", token=self.token, body={"url": "ftp://x"})
@@ -465,17 +528,82 @@ class FakeYtdlpServiceTests(unittest.TestCase):
         status, payload = request("DELETE", f"{self.base}/api/v1/files/{file_id}", token=self.token)
         self.assertEqual(status, 404)
 
-    def test_download_rejects_merge_only_format(self):
-        status, payload = request(
-            "POST",
-            f"{self.base}/api/v1/download",
-            token=self.token,
-            body={"url": "https://example.invalid/watch?v=demo", "format_id": "137"},
+    def test_download_merges_video_only_format_with_audio(self):
+        merge_calls = []
+        fake_android = types.ModuleType("droidpy_android")
+        fake_android.has_host = lambda name: name == "pockettube"
+
+        def call_host(host, method, *args):
+            if method == "merge_media":
+                video_path, audio_path, output_path = (Path(arg) for arg in args)
+                merge_calls.append(
+                    (
+                        host,
+                        video_path.name,
+                        audio_path.name,
+                        video_path.read_bytes(),
+                        audio_path.read_bytes(),
+                    )
+                )
+                output_path.write_bytes(video_path.read_bytes() + audio_path.read_bytes())
+                return True
+            return True
+
+        fake_android.call_host = call_host
+        previous = sys.modules.get("droidpy_android")
+        sys.modules["droidpy_android"] = fake_android
+        try:
+            status, payload = request(
+                "POST",
+                f"{self.base}/api/v1/download",
+                token=self.token,
+                body={"url": "https://example.invalid/watch?v=demo", "format_id": "137"},
+            )
+            self.assertEqual(status, 202)
+            job = self._wait_job(payload["job"]["id"])
+        finally:
+            if previous is None:
+                sys.modules.pop("droidpy_android", None)
+            else:
+                sys.modules["droidpy_android"] = previous
+        self.assertEqual(job["state"], "finished", job)
+        self.assertEqual(job["format_id"], "137")
+        self.assertEqual(job["kind"], "video")
+        self.assertEqual(job["filename"], "Demo clip [demo].mp4")
+        self.assertEqual(job["progress"], 1.0)
+        self.assertEqual(len(merge_calls), 1)
+        host, video_name, audio_name, video_bytes, audio_bytes = merge_calls[0]
+        self.assertEqual(host, "pockettube")
+        self.assertTrue(video_name.endswith("-video.mp4"))
+        self.assertTrue(audio_name.endswith("-audio.m4a"))
+        self.assertEqual(video_bytes, b"V" * 900)
+        self.assertEqual(audio_bytes, b"A" * 400)
+        downloads = Path(self.tmp.name) / "downloads"
+        self.assertEqual([item.name for item in downloads.iterdir()], ["Demo clip [demo].mp4"])
+        status, raw = request(
+            "GET", f"{self.base}/api/v1/files/{job['file_id']}/content", token=self.token
         )
-        self.assertEqual(status, 202)
-        job = self._wait_job(payload["job"]["id"])
+        self.assertEqual(status, 200)
+        self.assertEqual(raw, b"V" * 900 + b"A" * 400)
+
+    def test_download_merge_without_android_host_fails_cleanly(self):
+        previous = sys.modules.pop("droidpy_android", None)
+        try:
+            status, payload = request(
+                "POST",
+                f"{self.base}/api/v1/download",
+                token=self.token,
+                body={"url": "https://example.invalid/watch?v=demo", "format_id": "137"},
+            )
+            self.assertEqual(status, 202)
+            job = self._wait_job(payload["job"]["id"])
+        finally:
+            if previous is not None:
+                sys.modules["droidpy_android"] = previous
         self.assertEqual(job["state"], "error")
-        self.assertIn("ffmpeg", job["error"])
+        self.assertIn("Android app", job["error"])
+        downloads = Path(self.tmp.name) / "downloads"
+        self.assertEqual(list(downloads.iterdir()), [])
 
     def test_download_default_format_and_library_persists_across_restart(self):
         status, payload = request(
