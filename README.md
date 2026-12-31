@@ -96,6 +96,29 @@ The script:
 
 `android/app/build.gradle.kts` derives `androidAbi` from Flutter's `target-platform` property, applies it to `abiFilters` and `packaging.jniLibs.excludes`, enables `useLegacyPackaging = true` so the droidpy runtime's native modules are extracted to `nativeLibraryDir`, and honors `DROIDPY_RELEASE_*` signing variables (falling back to the debug key for demos; see droidpy's [release notes](https://github.com/interset-wq/droidpy/blob/main/docs/release.md)). Release builds copy the APK to `dist/app-release.apk` with `dist/SHA256SUMS`. The library manifest merges `INTERNET` plus the generated extras manifest (`DroidpyFileProvider`, `DroidpyForegroundService`, `DroidpyFileProvider` authorities, foreground-service/notification/media/network permissions); the app manifest only adds `usesCleartextTraffic="true"` for the loopback API. No per-app `FileProvider`, `file_paths.xml` or `androidx.core` dependency remains.
 
+### Release signing
+
+Release builds use a stable PocketTube signing key so updates and CI builds
+share one signature. `android/app/build.gradle.kts` reads the
+`DROIDPY_RELEASE_KEYSTORE`, `DROIDPY_RELEASE_KEYSTORE_PASSWORD`,
+`DROIDPY_RELEASE_KEY_ALIAS` and `DROIDPY_RELEASE_KEY_PASSWORD` Gradle
+properties, `android/keystore.properties` (gitignored), or environment
+variables. Without them release builds fall back to the debug key, which is
+only suitable for local demos.
+
+- Local keystore: `~/.android-keystores/pockettube/pockettube-release.jks`
+  (PKCS12, alias `pockettube`, RSA 4096, valid for 10000 days).
+- Local config: `android/keystore.properties` points at that keystore
+  (gitignored; keep a secure backup of the keystore, without it updates cannot
+  be installed over existing releases).
+- Certificate SHA-256 fingerprint:
+  `A9:FE:01:7A:CC:62:B7:C4:26:56:EE:FD:3F:7F:92:5F:4F:16:C3:46:E5:B9:B2:D3:43:9A:A9:31:8B:D5:54:99`.
+- GitHub Actions secrets on `interset-wq/pockettube`:
+  `DROIDPY_RELEASE_KEYSTORE_BASE64` (base64 of the `.jks`),
+  `DROIDPY_RELEASE_KEYSTORE_PASSWORD`, `DROIDPY_RELEASE_KEY_ALIAS` and
+  `DROIDPY_RELEASE_KEY_PASSWORD`. `android-build.yml` decodes the keystore in
+  `$RUNNER_TEMP` and signs the release APK when the secrets are available.
+
 ### Tests
 
 ```bash

@@ -39,9 +39,26 @@ jobs:
       - name: Install droidpy
         run: python -m pip install droidpy==1.0.0
       - name: Build ytdlp_core AAR and Flutter APK
+        env:
+          DROIDPY_RELEASE_KEYSTORE_BASE64: ${{ secrets.DROIDPY_RELEASE_KEYSTORE_BASE64 }}
+          DROIDPY_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.DROIDPY_RELEASE_KEYSTORE_PASSWORD }}
+          DROIDPY_RELEASE_KEY_ALIAS: ${{ secrets.DROIDPY_RELEASE_KEY_ALIAS }}
+          DROIDPY_RELEASE_KEY_PASSWORD: ${{ secrets.DROIDPY_RELEASE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          if [ -n "$DROIDPY_RELEASE_KEYSTORE_BASE64" ]; then
+            KEYSTORE="$RUNNER_TEMP/pockettube-release.jks"
+            printf '%s' "$DROIDPY_RELEASE_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE"
+            export DROIDPY_RELEASE_KEYSTORE="$KEYSTORE"
+            echo "Using the PocketTube release keystore"
+          else
+            echo "::warning title=Release signing skipped::DROIDPY_RELEASE_KEYSTORE_BASE64 is not configured; the APK falls back to the debug key."
+          fi
           ./scripts/build-android.sh x86_64
+          APKSIGNER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner -type f | sort | tail -n 1)"
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs dist/app-release.apk
+          fi
           python -m droidpy checksums --verify dist/SHA256SUMS
           python -m droidpy audit core/dist/ytdlp_core-0.1.0-android.aar
       - uses: actions/upload-artifact@v7

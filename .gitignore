@@ -50,7 +50,9 @@ app.*.map.json
 /dist/
 /core/dist/
 /core/.droidpy/
+/android/keystore.properties
 .droidpy/
+/android/keystore.properties
 /core/**/__pycache__/
 __pycache__/
 /android/app/libs/
