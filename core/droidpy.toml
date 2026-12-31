@@ -1,0 +1,50 @@
+# yt-dlp downloader core: loopback HTTP API over a stdlib server that drives
+# yt-dlp in-process (pure Python). Used by PocketTube.
+
+[package]
+name = "ytdlp_core"
+version = "0.1.0"
+module = "ytdlp_core"
+description = "yt-dlp powered downloader service core for Android"
+
+[service]
+start = "start"
+stop = "stop"
+version = "version"
+
+[bind]
+exports = [
+  "ytdlp_core.api.yt_dlp_version",
+  "ytdlp_core.api.extractor_count",
+  "ytdlp_core.api.search_extractors",
+  "ytdlp_core.api.host_ping",
+]
+client_class = "YtdlpClient"
+language = "kotlin"
+
+[android]
+runtime = "droidpy"
+namespace = "dev.intersetwq.pockettube.core"
+java_class = "YtdlpCore"
+abis = ["arm64-v8a", "x86_64"]
+min_sdk = 24
+compile_sdk = 36
+python_version = "3.14"
+
+[python]
+# yt-dlp itself is pure Python; certifi supplies the CA bundle used by its
+# HTTPS requests on Android.
+requirements = [
+    "yt-dlp==2026.12.12",
+    "certifi==2026.11.20",
+]
+[android.extras]
+files = true
+media_store = true
+permissions = true
+foreground_service = true
+recovery = true
+documents = true
+clipboard = true
+notifications = true
+device = true

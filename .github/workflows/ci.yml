@@ -1,0 +1,82 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host-tests:
+    name: host tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.14"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install droidpy
+        run: python -m pip install droidpy==1.0.0
+      - name: Core unit tests
+        run: python -m unittest discover -s core/tests -v
+      - name: CJK source check
+        if: matrix.python-version == '3.14'
+        run: |
+          python - <<'PY'
+          import re
+          import subprocess
+          from pathlib import Path
+
+          pattern = re.compile(r'[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]')
+          skip_suffixes = {
+              '.png', '.jpg', '.jpeg', '.webp', '.ico', '.aar', '.apk',
+              '.whl', '.jar', '.so', '.zip', '.ttf', '.otf', '.gz', '.imy',
+          }
+          files = subprocess.check_output(['git', 'ls-files', '-z']).decode('utf-8').split('\0')
+          hits = []
+          for name in filter(None, files):
+              path = Path(name)
+              if path.suffix.lower() in skip_suffixes:
+                  continue
+              try:
+                  text = path.read_text(encoding='utf-8')
+              except (OSError, UnicodeDecodeError):
+                  continue
+              for number, line in enumerate(text.splitlines(), 1):
+                  if pattern.search(line):
+                      hits.append(f'{name}:{number}: {line.strip()[:80]}')
+          if hits:
+              print('\n'.join(hits[:20]))
+              raise SystemExit(f'CJK text found in {len(hits)} line(s)')
+          print('CJK source check passed')
+          PY
+
+  flutter:
+    name: flutter analyze and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: "3.50.1"
+          cache: true
+      - name: Format, analyze, test
+        run: |
+          flutter pub get
+          dart format --output=none --set-exit-if-changed lib test
+          flutter analyze
+          flutter test
